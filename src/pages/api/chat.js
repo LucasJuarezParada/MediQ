@@ -30,7 +30,7 @@ const GEMINI_MODEL = import.meta.env.GEMINI_MODEL || 'gemini-flash-latest';
    presupuesto y cortaba la respuesta a media frase. */
 const MAX_TOKENS = Number(import.meta.env.GEMINI_MAX_TOKENS) || 8192;
 
-import { GEMINI_URL, RATE_LIMIT, authenticate, buildChatRequest, checkRate } from '../../../api/_lib/chat-core.js';
+import { GEMINI_URL, RATE_LIMIT, authenticate, buildChatRequest, checkRate, fetchWithRetry, friendlyAiError } from '../../../api/_lib/chat-core.js';
 
 export async function POST({ request }) {
   const user = await authenticate(
@@ -73,7 +73,7 @@ export async function POST({ request }) {
 
   let aiRes;
   try {
-    aiRes = await fetch(GEMINI_URL, {
+    aiRes = await fetchWithRetry(() => fetch(GEMINI_URL, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -85,7 +85,7 @@ export async function POST({ request }) {
         max_tokens: MAX_TOKENS,
         stream: true,
       }),
-    });
+    }));
   } catch (err) {
     console.error('[/api/chat] fetch error:', err);
     return jsonErr(String(err.message || err), 500);
@@ -99,7 +99,7 @@ export async function POST({ request }) {
     let msg = raw;
     try { msg = JSON.parse(raw)?.error?.message || raw; } catch (_) {}
     console.error('[/api/chat] Gemini error', aiRes.status, msg);
-    return jsonErr(`Gemini ${aiRes.status}: ${msg}`, aiRes.status);
+    return jsonErr(friendlyAiError(aiRes.status, msg), aiRes.status);
   }
 
   return new Response(aiRes.body, {

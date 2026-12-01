@@ -23,7 +23,7 @@
  * responde 500 con un mensaje explicito: no hay fallback a otro proveedor,
  * para que siempre se sepa que modelo contesto.
  */
-import { GEMINI_URL, RATE_LIMIT, authenticate, buildChatRequest, checkRate } from './_lib/chat-core.js';
+import { GEMINI_URL, RATE_LIMIT, authenticate, buildChatRequest, checkRate, fetchWithRetry, friendlyAiError } from './_lib/chat-core.js';
 
 /* El modelo se puede fijar con la variable GEMINI_MODEL sin tocar codigo.
    No es un lujo: Google retira modelos para cuentas nuevas sin previo aviso
@@ -88,7 +88,7 @@ export default async function handler(req, res) {
 
   let aiRes;
   try {
-    aiRes = await fetch(GEMINI_URL, {
+    aiRes = await fetchWithRetry(() => fetch(GEMINI_URL, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -100,7 +100,7 @@ export default async function handler(req, res) {
         max_tokens: MAX_TOKENS,
         stream: true,
       }),
-    });
+    }));
   } catch (err) {
     console.error('[/api/chat] fetch error:', err);
     return res.status(500).json({ error: String(err.message || err) });
@@ -114,7 +114,7 @@ export default async function handler(req, res) {
     let msg = raw;
     try { msg = JSON.parse(raw)?.error?.message || raw; } catch (_) {}
     console.error('[/api/chat] Gemini error', aiRes.status, msg);
-    return res.status(aiRes.status).json({ error: `Gemini ${aiRes.status}: ${msg}` });
+    return res.status(aiRes.status).json({ error: friendlyAiError(aiRes.status, msg) });
   }
 
   res.setHeader('Content-Type', 'text/event-stream');

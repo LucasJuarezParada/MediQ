@@ -62,6 +62,30 @@ export function checkRate(userId) {
 }
 export { RATE_LIMIT };
 
+/* ─── Reintentos ante fallos transitorios del proveedor ───
+   Gemini devuelve 503 ("high demand") y 429 de forma intermitente. Reintentar
+   ANTES de empezar a emitir la respuesta es seguro: todavia no se ha enviado
+   nada al navegador. Tras los reintentos se devuelve el ultimo resultado. */
+const TRANSIENT = new Set([429, 500, 502, 503, 504]);
+
+export async function fetchWithRetry(makeRequest, { retries = 2, baseMs = 800 } = {}) {
+  let res;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    res = await makeRequest();
+    if (res.ok || !TRANSIENT.has(res.status) || attempt === retries) return res;
+    try { await res.body?.cancel(); } catch (_) {}
+    await new Promise(r => setTimeout(r, baseMs * 2 ** attempt));
+  }
+  return res;
+}
+
+export function friendlyAiError(status, detail) {
+  if (status === 503 || status === 429) {
+    return 'El modelo de IA está saturado en este momento. Inténtalo de nuevo en unos segundos.';
+  }
+  return `Gemini ${status}: ${detail}`;
+}
+
 /* ─── Autenticacion: valida el JWT de Supabase contra su propia API ─── */
 export async function authenticate(authorization, supabaseUrl, anonKey) {
   const m = /^Bearer\s+(.+)$/i.exec(authorization || '');
