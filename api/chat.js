@@ -112,7 +112,7 @@ export default async function handler(req, res) {
     // convierta aqui en un throw sin mensaje util.
     const raw = await aiRes.text();
     let msg = raw;
-    try { msg = JSON.parse(raw)?.error?.message || raw; } catch (_) {}
+    try { const j = JSON.parse(raw); msg = (Array.isArray(j) ? j[0] : j)?.error?.message || raw; } catch (_) {}
     console.error('[/api/chat] Gemini error', aiRes.status, msg);
     return res.status(aiRes.status).json({ error: friendlyAiError(aiRes.status, msg) });
   }
