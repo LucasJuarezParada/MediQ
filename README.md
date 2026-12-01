@@ -48,6 +48,20 @@ interacciones farmacológicas, cómo leer un informe de alta, cronograma MIR 202
 Los endpoints viven en `api/` como funciones serverless. Ninguna clave de IA llega al
 navegador: las llamadas a Groq y a Gemini salen siempre del servidor.
 
+### Qué IA usa cada parte
+
+| Parte | Endpoint | Proveedor | Modelo |
+|-------|----------|-----------|--------|
+| Chat clínico | `api/chat.js` | Google Gemini | `gemini-flash-latest` (`GEMINI_MODEL`) |
+| Intérprete de analíticas | `api/analyze-analitica.js` | Groq | `llama-3.3-70b-versatile` |
+| Analizador de informes | `api/analyze-report.js` | Groq | `llama-3.3-70b-versatile` |
+| Demo pública | `api/demo-chat.js` | Groq | `llama-3.3-70b-versatile` |
+
+> **Dos copias de algunos endpoints.** `api/` es lo que se ejecuta en producción
+> (Vercel). `src/pages/api/` (`chat`, `stripe-checkout`, `stripe-webhook`) es la versión
+> que responde en local con `npm run dev`. Si cambias proveedor, modelo o lógica de
+> uno de ellos, cámbialo en los dos.
+
 ## Planes
 
 | Plan | Precio |
@@ -64,8 +78,10 @@ cp .env.example .env    # rellena las credenciales
 npm run dev
 ```
 
-Necesitas cuenta en **Supabase** (autenticación y base de datos), **Groq** (tiene
-nivel gratuito) y **Stripe** si quieres probar el cobro. Las variables están
+Necesitas cuenta en **Supabase** (autenticación y base de datos), **Google AI Studio**
+(`GEMINI_API_KEY`, para el chat), **Groq** (`GROQ_API_KEY`, nivel gratuito; analíticas,
+informes y demo) y **Stripe** si quieres probar el cobro. Sin `GEMINI_API_KEY` el chat
+responde 500. Las variables están
 documentadas en [`.env.example`](.env.example); las que empiezan por `PUBLIC_` son las
 únicas que se exponen al cliente.
 
