@@ -19,7 +19,6 @@
  * chat responde 500 con un mensaje explicito: no hay fallback a otro
  * proveedor, para que siempre se sepa que modelo contesto.
  */
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
 
 /* Mismo criterio que en api/chat.js: el modelo se puede fijar con la
    variable GEMINI_MODEL, porque Google retira modelos para cuentas nuevas
@@ -31,25 +30,17 @@ const GEMINI_MODEL = import.meta.env.GEMINI_MODEL || 'gemini-flash-latest';
    presupuesto y cortaba la respuesta a media frase. */
 const MAX_TOKENS = Number(import.meta.env.GEMINI_MAX_TOKENS) || 8192;
 
-// Sliding-window rate limiter: 20 req/min per IP
-const rateMap = new Map();
-const RATE_LIMIT  = 20;
-const RATE_WINDOW = 60_000;
-
-function checkRate(ip) {
-  const now = Date.now();
-  const hits = (rateMap.get(ip) || []).filter(t => now - t < RATE_WINDOW);
-  if (hits.length >= RATE_LIMIT) return { ok: false, remaining: 0, reset: Math.ceil((hits[0] + RATE_WINDOW - now) / 1000) };
-  hits.push(now);
-  rateMap.set(ip, hits);
-  return { ok: true, remaining: RATE_LIMIT - hits.length };
-}
+import { GEMINI_URL, RATE_LIMIT, authenticate, buildChatRequest, checkRate, fetchWithRetry, friendlyAiError } from '../../../api/_lib/chat-core.js';
 
 export async function POST({ request }) {
-  const ip = (request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || 'dev')
-    .split(',')[0].trim();
-  const rate = checkRate(ip);
+  const user = await authenticate(
+    request.headers.get('authorization'),
+    import.meta.env.PUBLIC_SUPABASE_URL,
+    import.meta.env.PUBLIC_SUPABASE_ANON_KEY,
+  );
+  if (!user) return jsonErr('Inicia sesión para usar el chat.', 401);
 
+  const rate = checkRate(user.id);
   if (!rate.ok) {
     return new Response(
       JSON.stringify({ error: `Demasiadas peticiones. Espera ${rate.reset}s antes de volver a intentarlo.` }),
@@ -65,11 +56,10 @@ export async function POST({ request }) {
     );
   }
 
-  const { system, messages } = await request.json();
-
-  if (!Array.isArray(messages) || messages.length === 0) {
-    return jsonErr('Parámetros inválidos: messages vacío', 400);
-  }
+  let body;
+  try { body = await request.json(); } catch { return jsonErr('Cuerpo inválido', 400); }
+  const built = buildChatRequest(body);
+  if (!built.ok) return jsonErr(built.error, built.status);
 
   const apiKey = import.meta.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -77,13 +67,13 @@ export async function POST({ request }) {
   }
 
   const aiMessages = [
-    { role: 'system', content: system },
-    ...messages,
+    { role: 'system', content: built.system },
+    ...built.messages,
   ];
 
   let aiRes;
   try {
-    aiRes = await fetch(GEMINI_URL, {
+    aiRes = await fetchWithRetry(() => fetch(GEMINI_URL, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -95,7 +85,7 @@ export async function POST({ request }) {
         max_tokens: MAX_TOKENS,
         stream: true,
       }),
-    });
+    }));
   } catch (err) {
     console.error('[/api/chat] fetch error:', err);
     return jsonErr(String(err.message || err), 500);
@@ -107,9 +97,9 @@ export async function POST({ request }) {
     // convierta aqui en un throw sin mensaje util.
     const raw = await aiRes.text();
     let msg = raw;
-    try { msg = JSON.parse(raw)?.error?.message || raw; } catch (_) {}
+    try { const j = JSON.parse(raw); msg = (Array.isArray(j) ? j[0] : j)?.error?.message || raw; } catch (_) {}
     console.error('[/api/chat] Gemini error', aiRes.status, msg);
-    return jsonErr(`Gemini ${aiRes.status}: ${msg}`, aiRes.status);
+    return jsonErr(friendlyAiError(aiRes.status, msg), aiRes.status);
   }
 
   return new Response(aiRes.body, {
