@@ -15,11 +15,15 @@
  * choices[0].delta.content), que es justo lo que parsea el cliente en
  * chat.astro. Con la API nativa habria que reescribir tambien ese parseo.
  *
+ * Seguridad: exige sesion de Supabase (Authorization: Bearer <access_token>) y
+ * NO acepta system prompt del cliente: lo compone el servidor a partir de datos
+ * validados (ver _lib/chat-core.js). Sin esto era un proxy abierto a Gemini.
+ *
  * Requiere GEMINI_API_KEY en las variables de entorno de Vercel. Sin ella
  * responde 500 con un mensaje explicito: no hay fallback a otro proveedor,
  * para que siempre se sepa que modelo contesto.
  */
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+import { GEMINI_URL, RATE_LIMIT, authenticate, buildChatRequest, checkRate } from './_lib/chat-core.js';
 
 /* El modelo se puede fijar con la variable GEMINI_MODEL sin tocar codigo.
    No es un lujo: Google retira modelos para cuentas nuevas sin previo aviso
@@ -43,40 +47,23 @@ const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest';
    valor en un diferencial. Configurable por si hiciera falta ajustarlo. */
 const MAX_TOKENS = Number(process.env.GEMINI_MAX_TOKENS) || 8192;
 
-// Sliding-window rate limiter: 20 req/min per IP (persists across warm invocations)
-const rateMap = new Map();
-const RATE_LIMIT  = 20;
-const RATE_WINDOW = 60_000;
-
-function checkRate(ip) {
-  const now = Date.now();
-  const hits = (rateMap.get(ip) || []).filter(t => now - t < RATE_WINDOW);
-  if (hits.length >= RATE_LIMIT) return { ok: false, remaining: 0, reset: Math.ceil((hits[0] + RATE_WINDOW - now) / 1000) };
-  hits.push(now);
-  rateMap.set(ip, hits);
-  return { ok: true, remaining: RATE_LIMIT - hits.length };
-}
-
-// Prune IPs that have had no requests for > 5 minutes to avoid unbounded growth
-setInterval(() => {
-  const cutoff = Date.now() - 5 * 60_000;
-  for (const [ip, hits] of rateMap) {
-    if (!hits.length || hits[hits.length - 1] < cutoff) rateMap.delete(ip);
-  }
-}, 60_000);
-
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
-    .split(',')[0].trim();
-  const rate = checkRate(ip);
+  const user = await authenticate(
+    req.headers.authorization,
+    process.env.PUBLIC_SUPABASE_URL,
+    process.env.PUBLIC_SUPABASE_ANON_KEY,
+  );
+  if (!user) {
+    return res.status(401).json({ error: 'Inicia sesión para usar el chat.' });
+  }
 
+  const rate = checkRate(user.id);
   res.setHeader('X-RateLimit-Limit',     String(RATE_LIMIT));
   res.setHeader('X-RateLimit-Remaining', String(rate.remaining));
-
   if (!rate.ok) {
     res.setHeader('Retry-After', String(rate.reset));
     return res.status(429).json({
@@ -84,10 +71,9 @@ export default async function handler(req, res) {
     });
   }
 
-  const { system, messages } = req.body;
-
-  if (!Array.isArray(messages) || messages.length === 0) {
-    return res.status(400).json({ error: 'Parámetros inválidos: messages vacío' });
+  const built = buildChatRequest(req.body);
+  if (!built.ok) {
+    return res.status(built.status).json({ error: built.error });
   }
 
   const apiKey = process.env.GEMINI_API_KEY;
@@ -96,8 +82,8 @@ export default async function handler(req, res) {
   }
 
   const aiMessages = [
-    { role: 'system', content: system },
-    ...messages,
+    { role: 'system', content: built.system },
+    ...built.messages,
   ];
 
   let aiRes;

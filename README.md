@@ -60,7 +60,9 @@ navegador: las llamadas a Groq y a Gemini salen siempre del servidor.
 > **Dos copias de algunos endpoints.** `api/` es lo que se ejecuta en producción
 > (Vercel). `src/pages/api/` (`chat`, `stripe-checkout`, `stripe-webhook`) es la versión
 > que responde en local con `npm run dev`. Si cambias proveedor, modelo o lógica de
-> uno de ellos, cámbialo en los dos.
+> uno de ellos, cámbialo en los dos. La excepción es el chat: su autenticación,
+> validación y system prompt viven en `api/_lib/chat-core.js`, compartido por ambas
+> copias. `/api/chat` exige sesión de Supabase y el navegador solo manda datos, nunca el prompt.
 
 ## Planes
 
